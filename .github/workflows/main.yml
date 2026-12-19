@@ -8,11 +8,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Aplicar correcoes
+      - name: Descompactar o projeto
         run: |
-          sed -i -e 's|^EE_INCS += .*|EE_INCS += -Isrc -I$(PS2DEV)/gsKit/include -I$(PS2SDK)/ports/include|' -e 's|^EE_LDFLAGS += .*|EE_LDFLAGS += -L$(PS2DEV)/gsKit/lib -L$(PS2SDK)/ports/lib|' -e 's|^EE_LIBS += .*|EE_LIBS += -lgskit -ldmakit -lpad -lpatches -lm -lc -lkernel|' Makefile
-          grep -q 'memalign(size_t' src/main_ps2.c || sed -i 's|^extern void \*_gp;|&\nextern void *memalign(size_t alignment, size_t size);|' src/main_ps2.c
-          grep -n "^EE_" Makefile
+          ls -A
+          for z in *.zip; do unzip -o -q "$z"; done
+          ls -A
+          ls src | head -20
 
       - name: Compilar o ELF com ps2dev
         run: |
