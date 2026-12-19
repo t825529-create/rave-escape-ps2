@@ -1,0 +1,5 @@
+CC=gcc
+CFLAGS=-O1 -g -Wall -Wno-unused-function -I.
+SRC=gml_core.c gml_parse.c gml_eval.c engine.c builtins.c data.c gfx_soft.c main_linux.c
+sim: $(SRC) gml.h engine.h data.h
+	$(CC) $(CFLAGS) -o sim $(SRC) -lm
