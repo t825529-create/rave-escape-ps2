@@ -19,19 +19,29 @@ jobs:
           for f in *.c *.h embed.S Makefile.linux; do [ -f "$f" ] && mv "$f" src/; done
           true
           sed -i -e 's|^EE_INCS += .*|EE_INCS += -Isrc -I$(PS2DEV)/gsKit/include -I$(PS2SDK)/ports/include|' -e 's|^EE_LDFLAGS += .*|EE_LDFLAGS += -L$(PS2DEV)/gsKit/lib -L$(PS2SDK)/ports/lib|' -e 's|^EE_LIBS += .*|EE_LIBS += -lgskit -ldmakit -lpad -lpatches -lm -lc -lkernel|' Makefile
+          grep -q 'fno-strict-aliasing' Makefile || sed -i 's|-DPS2_BUILD|-DPS2_BUILD -fno-strict-aliasing|' Makefile
           grep -q 'memalign(size_t' src/main_ps2.c || sed -i 's|^extern void \*_gp;|&\nextern void *memalign(size_t alignment, size_t size);|' src/main_ps2.c
           sed -i -e 's|if (outline) gsKit_prim_line(gs, pxp, pyp, px, py, 1, co);|if (outline) { gsKit_prim_line(gs, pxp, pyp, px, py, 1, co); }|' -e 's|else gsKit_prim_triangle_gouraud(gs, cx, cy, pxp, pyp, px, py, 1, ci, co, co);|else { gsKit_prim_triangle_gouraud(gs, cx, cy, pxp, pyp, px, py, 1, ci, co, co); }|' src/gfx_ps2.c
           cat > fix_boot.py <<'PY'
           import re
           p='src/main_ps2.c'; s=open(p).read()
-          if 'on_exit_screen' not in s:
+          if '#include <stdlib.h>' not in s:
               s=s.replace('#include <malloc.h>','#include <malloc.h>\n#include <stdlib.h>',1)
-              s=s.replace('#define STACK_SIZE (512 * 1024)','#define STACK_SIZE (2 * 1024 * 1024)')
-              a=s.index('static void game_thread'); b=s.index('int main(')
-              new='''static void stage(int n, uint32_t bg) {
+          s=s.replace('#define STACK_SIZE (512 * 1024)','#define STACK_SIZE (2 * 1024 * 1024)')
+          a=s.find('static void stage(')
+          if a < 0: a=s.index('static void game_thread')
+          b=s.index('int main(')
+          new='''static void stage(int n, uint32_t bg) {
               for (int k = 0; k < 2; k++) {
                   gfx_frame_begin(bg);
                   for (int i = 0; i < n; i++) gfx_rect(60.0f + i * 110.0f, 330.0f, 140.0f + i * 110.0f, 440.0f, 0xFFFFFF, 1.0f, 0);
+                  gfx_frame_end();
+              }
+          }
+          void ps2_progress(int n) {   /* mostra n quadrados por ~1,5 s: serve para ver ate onde a inicializacao chega */
+              for (int k = 0; k < 90; k++) {
+                  gfx_frame_begin(0x500000);
+                  for (int i = 0; i < n; i++) gfx_rect(60.0f + (i % 6) * 110.0f, 250.0f + (i / 6) * 130.0f, 140.0f + (i % 6) * 110.0f, 350.0f + (i / 6) * 130.0f, 0xFFFFFF, 1.0f, 0);
                   gfx_frame_end();
               }
           }
@@ -40,14 +50,12 @@ jobs:
           static void game_thread(void *arg) {
               (void)arg;
               gfx_init();
-              stage(1, 0x500000);
+              ps2_progress(1);
               atexit(on_exit_screen);
               engine_init(NULL, game_bin_start, (size_t)(game_bin_end - game_bin_start), tex_bin_start, (size_t)(tex_bin_end - tex_bin_start));
-              stage(2, 0x500000);
               engine_start();
-              stage(3, 0x500000);
               pad_setup();
-              stage(4, 0x500000);
+              ps2_progress(7);
               for (;;) {
                   poll_pad();
                   if (!engine_frame(1)) break;
@@ -56,8 +64,8 @@ jobs:
           }
 
           '''
-              s=s[:a]+new+s[b:]
-              open(p,'w').write(s)
+          s=s[:a]+new+s[b:]
+          open(p,'w').write(s)
           p='src/gfx_ps2.c'; s=open(p).read()
           if 'vram_base' not in s:
               s=s.replace('static uint32_t fog_col;','static uint32_t fog_col;\nstatic u32 vram_base;',1)
@@ -71,39 +79,19 @@ jobs:
               s=s.replace(old,new,1)
               s=s.replace('(clear >> 16) & 255, 0, 0)','(clear >> 16) & 255, 0x80, 0)',1)
               open(p,'w').write(s)
+
+          p='src/engine.c'; s=open(p).read()
+          if 'ps2_progress' not in s:
+              s=s.replace('#include "engine.h"','#include "engine.h"\nextern void ps2_progress(int) __attribute__((weak));\n#define PROG(n) do { if (ps2_progress) ps2_progress(n); } while (0)',1)
+              i=s.index('    if (gbin ? data_load_mem('); j=s.index('\n',i)
+              s=s[:j]+'\n    PROG(2);'+s[j:]
+              s=s.replace('    decal_obj = res_find_object("obj_sangue");','    decal_obj = res_find_object("obj_sangue");\n    PROG(3);',1)
+              s=s.replace('void engine_start(void) {\n','void engine_start(void) {\n    PROG(4);\n',1)
+              s=s.replace('    g_room = G.start_room;\n    load_room(G.start_room);\n}','    PROG(5);\n    g_room = G.start_room;\n    load_room(G.start_room);\n    PROG(6);\n}',1)
+              s=s.replace('int engine_frame(int draw) {\n','int engine_frame(int draw) {\n    { static int nf; if (nf < 2) { nf++; PROG(7 + nf); } }\n',1)
+              open(p,'w').write(s)
           PY
           python3 fix_boot.py
-          cat > src/test_main.c <<'TC'
-          #include <kernel.h>
-          #include <malloc.h>
-          #include <string.h>
-          #include <stdint.h>
-          #include "engine.h"
-          extern void *_gp;
-          extern void *memalign(size_t alignment, size_t size);
-          static void run(void *a) {
-              (void)a;
-              gfx_init();
-              for (int n = 0;; n++) {
-                  for (int k = 0; k < 120; k++) {
-                      gfx_frame_begin(n % 3 == 0 ? 0x0000C0 : n % 3 == 1 ? 0x00C000 : 0xC00000);
-                      for (int i = 0; i <= n % 3; i++) gfx_rect(60.0f + i * 110.0f, 330.0f, 140.0f + i * 110.0f, 440.0f, 0xFFFFFF, 1.0f, 0);
-                      gfx_frame_end();
-                  }
-              }
-          }
-          int main(void) {
-          #ifdef USE_THREAD
-              ee_thread_t th; memset(&th, 0, sizeof th);
-              th.func = (void *)run; th.stack = memalign(64, 2 * 1024 * 1024); th.stack_size = 2 * 1024 * 1024;
-              th.gp_reg = &_gp; th.initial_priority = 40;
-              int id = CreateThread(&th);
-              if (id >= 0) { StartThread(id, NULL); SleepThread(); }
-          #endif
-              run(NULL);
-              return 0;
-          }
-          TC
           ls -A; ls src data iso
 
       - name: Compilar o ELF com ps2dev
@@ -119,22 +107,6 @@ jobs:
           make -k 2>&1 | grep -E "error|Error|undefined|cannot find|No such" ; true
           make
           ls -la RaveEscape.elf
-          cat > Makefile.test <<'MK'
-          EE_BIN = $(BIN)
-          EE_OBJS = src/gfx_ps2.o src/test_main.o
-          EE_INCS += -Isrc -I$(PS2DEV)/gsKit/include -I$(PS2SDK)/ports/include
-          EE_LDFLAGS += -L$(PS2DEV)/gsKit/lib -L$(PS2SDK)/ports/lib
-          EE_LIBS += -lgskit -ldmakit -lpad -lpatches -lm -lc -lkernel
-          EE_CFLAGS += -O2 -G0 -Wno-unused-function -DPS2_BUILD $(XDEF)
-          all: $(EE_BIN)
-          include $(PS2SDK)/samples/Makefile.pref
-          include $(PS2SDK)/samples/Makefile.eeglobal
-          MK
-          rm -f src/test_main.o
-          make -f Makefile.test BIN=TesteVideo1.elf || true
-          rm -f src/test_main.o
-          make -f Makefile.test BIN=TesteVideo2.elf XDEF=-DUSE_THREAD || true
-          ls -la *.elf
           SH
           docker run --rm -v "$PWD":/src -w /src ps2dev/ps2dev:latest sh /src/build_in_docker.sh
 
@@ -146,7 +118,6 @@ jobs:
           cp RaveEscape.elf root/SLUS_999.01
           genisoimage -iso-level 1 -V RAVEESCAPE -sysid PLAYSTATION -o "out/SLUS_999.01.Rave Escape.iso" root
           cp RaveEscape.elf out/RaveEscape.elf
-          cp Teste*.elf out/ || true
           ls -la out
 
       - uses: actions/upload-artifact@v4
