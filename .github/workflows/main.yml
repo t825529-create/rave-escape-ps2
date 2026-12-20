@@ -21,6 +21,51 @@ jobs:
           sed -i -e 's|^EE_INCS += .*|EE_INCS += -Isrc -I$(PS2DEV)/gsKit/include -I$(PS2SDK)/ports/include|' -e 's|^EE_LDFLAGS += .*|EE_LDFLAGS += -L$(PS2DEV)/gsKit/lib -L$(PS2SDK)/ports/lib|' -e 's|^EE_LIBS += .*|EE_LIBS += -lgskit -ldmakit -lpad -lpatches -lm -lc -lkernel|' Makefile
           grep -q 'memalign(size_t' src/main_ps2.c || sed -i 's|^extern void \*_gp;|&\nextern void *memalign(size_t alignment, size_t size);|' src/main_ps2.c
           sed -i -e 's|if (outline) gsKit_prim_line(gs, pxp, pyp, px, py, 1, co);|if (outline) { gsKit_prim_line(gs, pxp, pyp, px, py, 1, co); }|' -e 's|else gsKit_prim_triangle_gouraud(gs, cx, cy, pxp, pyp, px, py, 1, ci, co, co);|else { gsKit_prim_triangle_gouraud(gs, cx, cy, pxp, pyp, px, py, 1, ci, co, co); }|' src/gfx_ps2.c
+          cat > fix_boot.py <<'PY'
+          import re
+          p='src/main_ps2.c'; s=open(p).read()
+          if 'on_exit_screen' not in s:
+              s=s.replace('#include <malloc.h>','#include <malloc.h>\n#include <stdlib.h>',1)
+              s=s.replace('#define STACK_SIZE (512 * 1024)','#define STACK_SIZE (2 * 1024 * 1024)')
+              a=s.index('static void game_thread'); b=s.index('int main(')
+              new='''static void stage(int n, uint32_t bg) {
+              for (int k = 0; k < 2; k++) {
+                  gfx_frame_begin(bg);
+                  for (int i = 0; i < n; i++) gfx_rect(60.0f + i * 110.0f, 330.0f, 140.0f + i * 110.0f, 440.0f, 0xFFFFFF, 1.0f, 0);
+                  gfx_frame_end();
+              }
+          }
+          static void on_exit_screen(void) { for (;;) stage(1, 0x0000C0); }   /* tela vermelha = erro fatal */
+
+          static void game_thread(void *arg) {
+              (void)arg;
+              gfx_init();
+              stage(1, 0x500000);
+              atexit(on_exit_screen);
+              engine_init(NULL, game_bin_start, (size_t)(game_bin_end - game_bin_start), tex_bin_start, (size_t)(tex_bin_end - tex_bin_start));
+              stage(2, 0x500000);
+              engine_start();
+              stage(3, 0x500000);
+              pad_setup();
+              stage(4, 0x500000);
+              for (;;) {
+                  poll_pad();
+                  if (!engine_frame(1)) break;
+              }
+              SleepThread();
+          }
+
+          '''
+              s=s[:a]+new+s[b:]
+              open(p,'w').write(s)
+          p='src/gfx_ps2.c'; s=open(p).read()
+          if 'vram_base' not in s:
+              s=s.replace('static uint32_t fog_col;','static uint32_t fog_col;\nstatic u32 vram_base;',1)
+              s=s.replace('    gsKit_mode_switch(gs, GS_ONESHOT);\n','    gsKit_mode_switch(gs, GS_ONESHOT);\n    vram_base = gs->CurrentPointer;\n',1)
+              s=s.replace('    gsKit_vram_clear(gs);\n    vram_gen++;','    gs->CurrentPointer = vram_base;\n    vram_gen++;',1)
+              open(p,'w').write(s)
+          PY
+          python3 fix_boot.py
           ls -A; ls src data iso
 
       - name: Compilar o ELF com ps2dev
