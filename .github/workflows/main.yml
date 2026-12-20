@@ -131,6 +131,124 @@ jobs:
               open(p,'w').write(s)
           PY
           python3 fix_boot.py
+          cat > fix2.py <<'PY2'
+          p='src/engine.c'; s=open(p).read()
+          if 'g_prof_logic' not in s:
+              old="""        if (seg_rect(x1, y1, x2, y2, l, t, r, b)) return o;
+              }
+              return NULL;
+          }
+          Inst *coll_circle"""
+              new="""        if (!seg_rect(x1, y1, x2, y2, l, t, r, b)) continue;
+                  if (!is_prec(o)) return o;
+                  { real dx = x2 - x1, dy = y2 - y1; real len = sqrtf(dx * dx + dy * dy); int steps = (int)(len / 2) + 1;
+                    for (int k = 0; k <= steps; k++) { real px = x1 + dx * k / steps, py = y1 + dy * k / steps;
+                        if (px >= l && px < r && py >= t && py < b && prec_solid(o, o->x, o->y, px, py)) return o; } }
+              }
+              return NULL;
+          }
+          Inst *coll_circle"""
+              assert old in s; s=s.replace(old,new,1)
+              old="static int cmp_draw(const void *a, const void *b);\ntypedef struct Drawable"
+              new="""#ifdef PS2_BUILD
+          static inline uint32_t pcnt(void) { uint32_t c; __asm__ volatile("mfc0 %0, $9" : "=r"(c)); return c; }
+          #else
+          static inline uint32_t pcnt(void) { return 0; }
+          #endif
+          uint32_t g_prof_logic, g_prof_draw, g_prof_t1;
+          static int wall_idx = -2, wallb_idx = -2;
+          static int is_wallobj(Inst *in) {
+              if (wall_idx == -2) { wall_idx = res_find_object("obj_wall"); wallb_idx = res_find_object("obj_wall_boss"); }
+              return in->obj == wall_idx || in->obj == wallb_idx;
+          }
+          static int cmp_draw(const void *a, const void *b);
+          typedef struct Drawable"""
+              assert old in s; s=s.replace(old,new,1)
+              old="if (!in->dead && in->visible) dr_add(in->depth, 0, in); }\n    qsort"
+              new="if (!in->dead && in->visible) { dr_add(in->depth, 0, in); if (is_wallobj(in)) dr[ndr - 1].seq -= 1000000; } }\n    qsort"
+              assert old in s; s=s.replace(old,new,1)
+              assert s.count("    gfx_frame_end();\n")==1
+              s=s.replace("    gfx_frame_end();\n","    g_prof_draw = pcnt() - g_prof_t1;\n    gfx_frame_end();\n",1)
+              old="    g_frame++; g_time_ms += 1000 / 60"
+              new="    uint32_t prof_t0 = pcnt();\n    g_frame++; g_time_ms += 1000 / 60"
+              assert old in s; s=s.replace(old,new,1)
+              old="    if (draw) draw_all();\n"
+              new="    g_prof_logic = pcnt() - prof_t0; g_prof_t1 = pcnt();\n    if (draw) draw_all();\n"
+              assert old in s; s=s.replace(old,new,1)
+              open(p,'w').write(s)
+
+          p='src/gfx_ps2.c'; s=open(p).read()
+          if 'g_prof_on' not in s:
+              old='#include "engine.h"\n'
+              new='''#include "engine.h"
+          extern uint32_t g_prof_logic, g_prof_draw;
+          int g_prof_on = 1;
+          static int pr_dr, pr_up, pr_fl, pr_n, pr_fps, pr_fpsn;
+          static uint32_t pr_lmax, pr_dmax, pr_fsum, pr_t0, pr_show[7];
+          static inline uint32_t cpu_cnt(void) { uint32_t c; __asm__ volatile("mfc0 %0, $9" : "=r"(c)); return c; }
+          '''
+              s=s.replace(old,new,1)
+              old="static int upload(const Frame *f, GTex *t, int fog, uint32_t fogc) {\n"
+              assert old in s; s=s.replace(old,old+"    pr_up++;\n",1)
+              old="static void vram_flush(void) {\n"
+              assert old in s; s=s.replace(old,old+"    pr_fl++;\n",1)
+              old="                 float x, float y, float xs, float ys, float rot, uint32_t blend, float alpha) {\n"
+              assert old in s; s=s.replace(old,old+"    pr_dr++;\n",1)
+              a=s.index("void gfx_frame_end(void) {"); b=s.index("void gfx_set_blend")
+              new='''static void pr_num(float x, float y, int v) {
+              static const uint16_t F[10] = {0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF};
+              u64 c = GS_SETREG_RGBAQ(255, 255, 255, 0x80, 0);
+              if (v > 9999) v = 9999;
+              char d[5]; int n = 0; do { d[n++] = (char)(v % 10); v /= 10; } while (v);
+              for (int k = 0; k < n; k++) {
+                  int dg = d[n - 1 - k]; float ox = x + k * 10.0f;
+                  for (int r = 0; r < 5; r++) for (int q = 0; q < 3; q++)
+                      if (F[dg] & (1 << (14 - (r * 3 + q)))) gsKit_prim_sprite(gs, ox + q * 2, y + r * 2, ox + q * 2 + 2, y + r * 2 + 2, 1, c);
+              }
+          }
+          void gfx_frame_end(void) {
+              int sv = blend_add; blend_add = 0; apply_blend();
+              {   /* barras pretas fora da area do jogo (nada de grama vazando) */
+                  u64 k = GS_SETREG_RGBAQ(0, 0, 0, 0x80, 0); float W = (float)gs->Width, H = (float)gs->Height;
+                  if (scr_ox > 0.5f) { gsKit_prim_sprite(gs, 0, 0, scr_ox, H, 1, k); gsKit_prim_sprite(gs, W - scr_ox, 0, W, H, 1, k); }
+                  if (scr_oy > 0.5f) { gsKit_prim_sprite(gs, 0, 0, W, scr_oy, 1, k); gsKit_prim_sprite(gs, 0, H - scr_oy, W, H, 1, k); }
+              }
+              if (g_prof_on) {
+                  static const uint32_t cols[7] = {0xFFFFFF, 0x4040FF, 0x40FF40, 0xFF4040, 0xFFFF40, 0xFF40FF, 0x40FFFF};
+                  for (int i = 0; i < 7; i++) {
+                      u64 c = GS_SETREG_RGBAQ(cols[i] & 255, (cols[i] >> 8) & 255, (cols[i] >> 16) & 255, 0x80, 0);
+                      gsKit_prim_sprite(gs, 24, 10 + i * 14, 34, 20 + i * 14, 1, c);
+                      pr_num(40, 10 + i * 14, (int)pr_show[i]);
+                  }
+              }
+              blend_add = sv;
+              uint32_t t = cpu_cnt();
+              gsKit_queue_exec(gs);
+              gsKit_sync_flip(gs);
+              uint32_t now = cpu_cnt();
+              pr_fsum += (now - t) / 29491;   /* centesimos de ms */
+              { uint32_t l = g_prof_logic / 29491, d = g_prof_draw / 29491; if (l > pr_lmax) pr_lmax = l; if (d > pr_dmax) pr_dmax = d; }
+              pr_n++; pr_fpsn++;
+              if (now - pr_t0 >= 294912000u) {   /* a cada 1 segundo */
+                  pr_show[0] = (uint32_t)pr_fpsn; pr_show[1] = pr_lmax / 10; pr_show[2] = pr_dmax / 10;
+                  pr_show[3] = pr_n ? pr_fsum / pr_n / 10 : 0; pr_show[4] = (uint32_t)pr_dr / (pr_n ? pr_n : 1);
+                  pr_show[5] = (uint32_t)pr_up; pr_show[6] = (uint32_t)pr_fl;
+                  pr_t0 = now; pr_n = 0; pr_fpsn = 0; pr_lmax = pr_dmax = pr_fsum = 0; pr_dr = pr_up = pr_fl = 0;
+              }
+          }
+          '''
+              s=s[:a]+new+s[b:]
+              open(p,'w').write(s)
+
+          p='src/main_ps2.c'; s=open(p).read()
+          if 'g_prof_on' not in s:
+              s=s.replace('static void poll_pad(void) {','extern int g_prof_on;\nstatic void poll_pad(void) {',1)
+              old="    g_in.key[KEY_F] = 0; g_in.key[KEY_P] = 0;\n"
+              new=old+"    { static int tri_prev; int tri = (btn & PAD_TRIANGLE) ? 1 : 0; if (tri && !tri_prev) g_prof_on ^= 1; tri_prev = tri; }\n"
+              assert old in s; s=s.replace(old,new,1)
+              open(p,'w').write(s)
+          PY2
+          python3 fix2.py
           ls -A; ls src data iso
 
       - name: Compilar o ELF com ps2dev
