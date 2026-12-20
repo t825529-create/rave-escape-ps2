@@ -38,27 +38,30 @@ jobs:
                   gfx_frame_end();
               }
           }
-          void ps2_progress(int n) {   /* mostra n quadrados por ~1,5 s: serve para ver ate onde a inicializacao chega */
-              for (int k = 0; k < 90; k++) {
-                  gfx_frame_begin(0x500000);
-                  for (int i = 0; i < n; i++) gfx_rect(60.0f + (i % 6) * 110.0f, 250.0f + (i / 6) * 130.0f, 140.0f + (i % 6) * 110.0f, 350.0f + (i / 6) * 130.0f, 0xFFFFFF, 1.0f, 0);
-                  gfx_frame_end();
-              }
-          }
           static void on_exit_screen(void) { for (;;) stage(1, 0x0000C0); }   /* tela vermelha = erro fatal */
+          static inline uint32_t cpu_count(void) { uint32_t c; __asm__ volatile("mfc0 %0, $9" : "=r"(c)); return c; }
 
           static void game_thread(void *arg) {
               (void)arg;
               gfx_init();
-              ps2_progress(1);
+              stage(1, 0x500000);
               atexit(on_exit_screen);
               engine_init(NULL, game_bin_start, (size_t)(game_bin_end - game_bin_start), tex_bin_start, (size_t)(tex_bin_end - tex_bin_start));
               engine_start();
               pad_setup();
-              ps2_progress(7);
-              for (;;) {
+              uint32_t last = cpu_count(); float owed = 1.0f; int first = 1;
+              for (;;) {   /* o jogo anda em tempo real: se um quadro demora, roda passos extras sem desenhar */
                   poll_pad();
-                  if (!engine_frame(1)) break;
+                  int n = (int)(owed + 0.5f); if (n < 1) n = 1; if (n > 3) n = 3;
+                  owed -= (float)n;
+                  int quit = 0;
+                  for (int i = 0; i < n - 1; i++) if (!engine_frame(0)) quit = 1;
+                  if (quit || !engine_frame(1)) break;
+                  uint32_t now = cpu_count();
+                  owed += (float)(now - last) / (294912.0f * 16.6667f);
+                  last = now;
+                  if (first) { owed = 1.0f; first = 0; }
+                  if (owed > 4.0f) owed = 4.0f;
               }
               SleepThread();
           }
@@ -81,14 +84,50 @@ jobs:
               open(p,'w').write(s)
 
           p='src/engine.c'; s=open(p).read()
-          if 'ps2_progress' not in s:
-              s=s.replace('#include "engine.h"','#include "engine.h"\nextern void ps2_progress(int) __attribute__((weak));\n#define PROG(n) do { if (ps2_progress) ps2_progress(n); } while (0)',1)
-              i=s.index('    if (gbin ? data_load_mem('); j=s.index('\n',i)
-              s=s[:j]+'\n    PROG(2);'+s[j:]
-              s=s.replace('    decal_obj = res_find_object("obj_sangue");','    decal_obj = res_find_object("obj_sangue");\n    PROG(3);',1)
-              s=s.replace('void engine_start(void) {\n','void engine_start(void) {\n    PROG(4);\n',1)
-              s=s.replace('    g_room = G.start_room;\n    load_room(G.start_room);\n}','    PROG(5);\n    g_room = G.start_room;\n    load_room(G.start_room);\n    PROG(6);\n}',1)
-              s=s.replace('int engine_frame(int draw) {\n','int engine_frame(int draw) {\n    { static int nf; if (nf < 2) { nf++; PROG(7 + nf); } }\n',1)
+          if 'pc_init' not in s:
+              a=s.index('static int overlap_inst('); b=s.index('static Inst *scratch_buf')
+              new='''typedef struct { const uint8_t *m; int stride, w, h; real ix, iy, ixs, iys, xo, yo; } PC;
+          static int pc_init(PC *c, Inst *in, real ix, real iy) {
+              int si = inst_mask_sprite(in); Sprite *sp = &G.sprites[si];
+              if (in->xscale == 0 || in->yscale == 0 || sp->nframes <= 0) return 0;
+              int fr = (int)floorf(in->image_index) % sp->nframes; if (fr < 0) fr += sp->nframes;
+              c->m = prec_frame_mask(si, fr); c->stride = (sp->w + 7) / 8; c->w = sp->w; c->h = sp->h;
+              c->ix = ix; c->iy = iy; c->ixs = 1.0f / in->xscale; c->iys = 1.0f / in->yscale; c->xo = (real)sp->xo; c->yo = (real)sp->yo;
+              return 1;
+          }
+          static inline int pc_solid(const PC *c, real wx, real wy) {
+              real fu = (wx - c->ix) * c->ixs + c->xo, fv = (wy - c->iy) * c->iys + c->yo;
+              if (fu < 0 || fv < 0) return 0;
+              int u = (int)fu, v = (int)fv;
+              if (u >= c->w || v >= c->h) return 0;
+              return (c->m[v * c->stride + (u >> 3)] >> (u & 7)) & 1;
+          }
+          static int overlap_inst(Inst *a, real ax, real ay, Inst *b) {
+              real l1, t1, r1, b1, l2, t2, r2, b2;
+              if (!inst_bbox_at(a, ax, ay, &l1, &t1, &r1, &b1)) return 0;
+              if (!inst_bbox_at(b, b->x, b->y, &l2, &t2, &r2, &b2)) return 0;
+              if (!(l1 < r2 && r1 > l2 && t1 < b2 && b1 > t2)) return 0;
+              int pa = is_prec(a), pb = is_prec(b);
+              if (!pa && !pb) return 1;
+              PC ca, cb;
+              if (pa && !pc_init(&ca, a, ax, ay)) return 0;
+              if (pb && !pc_init(&cb, b, b->x, b->y)) return 0;
+              real l = l1 > l2 ? l1 : l2, r = r1 < r2 ? r1 : r2, t = t1 > t2 ? t1 : t2, bt = b1 < b2 ? b1 : b2;
+              for (real y = floorf(t) + 0.5f; y < bt; y += 1.0f) for (real x = floorf(l) + 0.5f; x < r; x += 1.0f) {
+                  if (x < l || y < t) continue;
+                  if (pa && !pc_solid(&ca, x, y)) continue;
+                  if (pb && !pc_solid(&cb, x, y)) continue;
+                  return 1;
+              }
+              return 0;
+          }
+          '''
+              s=s[:a]+new+s[b:]
+              open(p,'w').write(s)
+          p='src/gfx_ps2.c'; s=open(p).read()
+          old='float c = cosf(rot * 3.14159265f / 180.0f), s = sinf(rot * 3.14159265f / 180.0f);'
+          if old in s:
+              s=s.replace(old,'float c = 1.0f, s = 0.0f;\n    if (rot != 0.0f) { c = cosf(rot * 3.14159265f / 180.0f); s = sinf(rot * 3.14159265f / 180.0f); }',1)
               open(p,'w').write(s)
           PY
           python3 fix_boot.py
