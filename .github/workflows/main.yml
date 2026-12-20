@@ -64,8 +64,46 @@ jobs:
               s=s.replace('    gsKit_mode_switch(gs, GS_ONESHOT);\n','    gsKit_mode_switch(gs, GS_ONESHOT);\n    vram_base = gs->CurrentPointer;\n',1)
               s=s.replace('    gsKit_vram_clear(gs);\n    vram_gen++;','    gs->CurrentPointer = vram_base;\n    vram_gen++;',1)
               open(p,'w').write(s)
+          p='src/gfx_ps2.c'; s=open(p).read()
+          if 'gs = gsKit_init_global();\n    dmaKit_init' not in s:
+              old="    dmaKit_init(D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC, D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);\n    dmaKit_chan_init(DMA_CHANNEL_GIF);\n    gs = gsKit_init_global();\n"
+              new="    gs = gsKit_init_global();\n    dmaKit_init(D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC, D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);\n    dmaKit_chan_init(DMA_CHANNEL_GIF);\n"
+              s=s.replace(old,new,1)
+              s=s.replace('(clear >> 16) & 255, 0, 0)','(clear >> 16) & 255, 0x80, 0)',1)
+              open(p,'w').write(s)
           PY
           python3 fix_boot.py
+          cat > src/test_main.c <<'TC'
+          #include <kernel.h>
+          #include <malloc.h>
+          #include <string.h>
+          #include <stdint.h>
+          #include "engine.h"
+          extern void *_gp;
+          extern void *memalign(size_t alignment, size_t size);
+          static void run(void *a) {
+              (void)a;
+              gfx_init();
+              for (int n = 0;; n++) {
+                  for (int k = 0; k < 120; k++) {
+                      gfx_frame_begin(n % 3 == 0 ? 0x0000C0 : n % 3 == 1 ? 0x00C000 : 0xC00000);
+                      for (int i = 0; i <= n % 3; i++) gfx_rect(60.0f + i * 110.0f, 330.0f, 140.0f + i * 110.0f, 440.0f, 0xFFFFFF, 1.0f, 0);
+                      gfx_frame_end();
+                  }
+              }
+          }
+          int main(void) {
+          #ifdef USE_THREAD
+              ee_thread_t th; memset(&th, 0, sizeof th);
+              th.func = (void *)run; th.stack = memalign(64, 2 * 1024 * 1024); th.stack_size = 2 * 1024 * 1024;
+              th.gp_reg = &_gp; th.initial_priority = 40;
+              int id = CreateThread(&th);
+              if (id >= 0) { StartThread(id, NULL); SleepThread(); }
+          #endif
+              run(NULL);
+              return 0;
+          }
+          TC
           ls -A; ls src data iso
 
       - name: Compilar o ELF com ps2dev
@@ -81,6 +119,22 @@ jobs:
           make -k 2>&1 | grep -E "error|Error|undefined|cannot find|No such" ; true
           make
           ls -la RaveEscape.elf
+          cat > Makefile.test <<'MK'
+          EE_BIN = $(BIN)
+          EE_OBJS = src/gfx_ps2.o src/test_main.o
+          EE_INCS += -Isrc -I$(PS2DEV)/gsKit/include -I$(PS2SDK)/ports/include
+          EE_LDFLAGS += -L$(PS2DEV)/gsKit/lib -L$(PS2SDK)/ports/lib
+          EE_LIBS += -lgskit -ldmakit -lpad -lpatches -lm -lc -lkernel
+          EE_CFLAGS += -O2 -G0 -Wno-unused-function -DPS2_BUILD $(XDEF)
+          all: $(EE_BIN)
+          include $(PS2SDK)/samples/Makefile.pref
+          include $(PS2SDK)/samples/Makefile.eeglobal
+          MK
+          rm -f src/test_main.o
+          make -f Makefile.test BIN=TesteVideo1.elf || true
+          rm -f src/test_main.o
+          make -f Makefile.test BIN=TesteVideo2.elf XDEF=-DUSE_THREAD || true
+          ls -la *.elf
           SH
           docker run --rm -v "$PWD":/src -w /src ps2dev/ps2dev:latest sh /src/build_in_docker.sh
 
@@ -92,6 +146,7 @@ jobs:
           cp RaveEscape.elf root/SLUS_999.01
           genisoimage -iso-level 1 -V RAVEESCAPE -sysid PLAYSTATION -o "out/SLUS_999.01.Rave Escape.iso" root
           cp RaveEscape.elf out/RaveEscape.elf
+          cp Teste*.elf out/ || true
           ls -la out
 
       - uses: actions/upload-artifact@v4
