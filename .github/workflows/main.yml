@@ -86,12 +86,13 @@ jobs:
           p='src/engine.c'; s=open(p).read()
           if 'pc_init' not in s:
               a=s.index('static int overlap_inst('); b=s.index('static Inst *scratch_buf')
-              new='''typedef struct { const uint8_t *m; int stride, w, h; real ix, iy, ixs, iys, xo, yo; } PC;
+              new='''typedef struct { const uint8_t *m, *bm; int stride, w, h, bw; real ix, iy, ixs, iys, xo, yo; } PC;
           static int pc_init(PC *c, Inst *in, real ix, real iy) {
               int si = inst_mask_sprite(in); Sprite *sp = &G.sprites[si];
               if (in->xscale == 0 || in->yscale == 0 || sp->nframes <= 0) return 0;
               int fr = (int)floorf(in->image_index) % sp->nframes; if (fr < 0) fr += sp->nframes;
               c->m = prec_frame_mask(si, fr); c->stride = (sp->w + 7) / 8; c->w = sp->w; c->h = sp->h;
+              c->bm = c->m + (size_t)c->stride * c->h + 1; c->bw = (c->w + 7) >> 3;
               c->ix = ix; c->iy = iy; c->ixs = 1.0f / in->xscale; c->iys = 1.0f / in->yscale; c->xo = (real)sp->xo; c->yo = (real)sp->yo;
               return 1;
           }
@@ -101,6 +102,20 @@ jobs:
               int u = (int)fu, v = (int)fv;
               if (u >= c->w || v >= c->h) return 0;
               return (c->m[v * c->stride + (u >> 3)] >> (u & 7)) & 1;
+          }
+          static int pc_any(const PC *c, real l, real t, real r, real b) {   /* ha algum bloco 8x8 nao vazio nesta area? */
+              real u0 = (l - c->ix) * c->ixs + c->xo, u1 = (r - c->ix) * c->ixs + c->xo;
+              real v0 = (t - c->iy) * c->iys + c->yo, v1 = (b - c->iy) * c->iys + c->yo;
+              if (u0 > u1) { real q = u0; u0 = u1; u1 = q; }
+              if (v0 > v1) { real q = v0; v0 = v1; v1 = q; }
+              int iu0 = (int)floorf(u0), iu1 = (int)floorf(u1), iv0 = (int)floorf(v0), iv1 = (int)floorf(v1);
+              if (iu1 < 0 || iv1 < 0 || iu0 >= c->w || iv0 >= c->h) return 0;
+              if (iu0 < 0) iu0 = 0;
+              if (iv0 < 0) iv0 = 0;
+              if (iu1 >= c->w) iu1 = c->w - 1;
+              if (iv1 >= c->h) iv1 = c->h - 1;
+              for (int by = iv0 >> 3; by <= (iv1 >> 3); by++) for (int bx = iu0 >> 3; bx <= (iu1 >> 3); bx++) if (c->bm[by * c->bw + bx]) return 1;
+              return 0;
           }
           static int overlap_inst(Inst *a, real ax, real ay, Inst *b) {
               real l1, t1, r1, b1, l2, t2, r2, b2;
@@ -113,6 +128,8 @@ jobs:
               if (pa && !pc_init(&ca, a, ax, ay)) return 0;
               if (pb && !pc_init(&cb, b, b->x, b->y)) return 0;
               real l = l1 > l2 ? l1 : l2, r = r1 < r2 ? r1 : r2, t = t1 > t2 ? t1 : t2, bt = b1 < b2 ? b1 : b2;
+              if (pa && !pc_any(&ca, l, t, r, bt)) return 0;
+              if (pb && !pc_any(&cb, l, t, r, bt)) return 0;
               for (real y = floorf(t) + 0.5f; y < bt; y += 1.0f) for (real x = floorf(l) + 0.5f; x < r; x += 1.0f) {
                   if (x < l || y < t) continue;
                   if (pa && !pc_solid(&ca, x, y)) continue;
@@ -123,6 +140,20 @@ jobs:
           }
           '''
               s=s[:a]+new+s[b:]
+              old2="""        int stride = (sp->w + 7) / 8;
+                  uint8_t *m = (uint8_t *)calloc((size_t)stride * sp->h + 1, 1);
+                  Frame *f = &sp->frames[fr];
+                  if (f->tw > 0 && f->pix) for (int y = 0; y < f->th; y++) for (int x = 0; x < f->tw; x++) {
+                      if (f->pal[f->pix[y * f->tw + x] * 4 + 3] > 0) { int px = x + f->tx, py = y + f->ty; m[py * stride + (px >> 3)] |= (uint8_t)(1 << (px & 7)); }
+                  }"""
+              new2="""        int stride = (sp->w + 7) / 8; int bw = (sp->w + 7) >> 3, bh = (sp->h + 7) >> 3;
+                  uint8_t *m = (uint8_t *)calloc((size_t)stride * sp->h + 1 + (size_t)bw * bh, 1);
+                  uint8_t *bm = m + (size_t)stride * sp->h + 1;
+                  Frame *f = &sp->frames[fr];
+                  if (f->tw > 0 && f->pix) for (int y = 0; y < f->th; y++) for (int x = 0; x < f->tw; x++) {
+                      if (f->pal[f->pix[y * f->tw + x] * 4 + 3] > 0) { int px = x + f->tx, py = y + f->ty; m[py * stride + (px >> 3)] |= (uint8_t)(1 << (px & 7)); bm[(py >> 3) * bw + (px >> 3)] = 1; }
+                  }"""
+              assert old2 in s; s=s.replace(old2,new2,1)
               open(p,'w').write(s)
           p='src/gfx_ps2.c'; s=open(p).read()
           old='float c = cosf(rot * 3.14159265f / 180.0f), s = sinf(rot * 3.14159265f / 180.0f);'
@@ -134,6 +165,7 @@ jobs:
           cat > fix2.py <<'PY2'
           p='src/engine.c'; s=open(p).read()
           if 'g_prof_logic' not in s:
+              s=s.replace('#define DECAL_MAX 400','#define DECAL_MAX 160')
               old="""        if (seg_rect(x1, y1, x2, y2, l, t, r, b)) return o;
               }
               return NULL;
