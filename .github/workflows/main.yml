@@ -283,6 +283,73 @@ jobs:
               new=old+"    { static int tri_prev; int tri = (btn & PAD_TRIANGLE) ? 1 : 0; if (tri && !tri_prev) g_prof_on ^= 1; tri_prev = tri; }\n"
               assert old in s; s=s.replace(old,new,1)
               open(p,'w').write(s)
+
+          p='src/engine.c'; s=open(p).read()
+          if 'script_cache' not in s:
+              old="""    for (int i = 0; i < G.nscripts; i++) {
+                  FuncDef *d = gml_compile(G.scripts[i].code, G.scripts[i].name, 1);
+                  gml_run_event_code(d, g_global, NULL, -1, -1, 0, -1);
+              }
+              g_room = G.start_room;"""
+              new="""    { extern void builtins_reset(void); builtins_reset(); }
+              static FuncDef **script_cache;
+              if (!script_cache) script_cache = (FuncDef **)calloc(G.nscripts + 1, sizeof(FuncDef *));
+              for (int i = 0; i < G.nscripts; i++) {
+                  if (!script_cache[i]) script_cache[i] = gml_compile(G.scripts[i].code, G.scripts[i].name, 1);
+                  gml_run_event_code(script_cache[i], g_global, NULL, -1, -1, 0, -1);
+              }
+              g_room = G.start_room;"""
+              assert old in s; s=s.replace(old,new,1)
+              old="""        if (l <= x2 && r > x1 && t <= y2 && b > y1) return o;
+              }
+              return NULL;
+          }
+          Inst *coll_point"""
+              new="""        if (!(l <= x2 && r > x1 && t <= y2 && b > y1)) continue;
+                  if (!is_prec(o)) return o;
+                  { real il = l > x1 ? l : x1, it = t > y1 ? t : y1, ir = r < x2 ? r : x2, ib = b < y2 ? b : y2;
+                    if (ir <= il) ir = il + 1; if (ib <= it) ib = it + 1;
+                    if (rect_hits_prec(o, il, it, ir, ib)) return o; }
+              }
+              return NULL;
+          }
+          Inst *coll_point"""
+              assert old in s; s=s.replace(old,new,1)
+              old="Inst *coll_rect(real x1, real y1, real x2, real y2, int spec, Inst *notme) {"
+              new="""static int rect_hits_prec(Inst *o, real l, real t, real r, real b) {   /* area [l,r)x[t,b) toca pixel solido da mascara de o? */
+              PC c; if (!pc_init(&c, o, o->x, o->y)) return 0;
+              if (!pc_any(&c, l, t, r, b)) return 0;
+              for (real y = floorf(t) + 0.5f; y < b; y += 1.0f) for (real x = floorf(l) + 0.5f; x < r; x += 1.0f) {
+                  if (x < l || y < t) continue;
+                  if (pc_solid(&c, x, y)) return 1;
+              }
+              return 0;
+          }
+          Inst *coll_rect(real x1, real y1, real x2, real y2, int spec, Inst *notme) {"""
+              assert old in s; s=s.replace(old,new,1)
+              old="""        if ((cx - x) * (cx - x) + (cy - y) * (cy - y) <= rad * rad) return o;
+              }
+              return NULL;
+          }"""
+              new="""        if ((cx - x) * (cx - x) + (cy - y) * (cy - y) > rad * rad) continue;
+                  if (!is_prec(o)) return o;
+                  { PC c; if (!pc_init(&c, o, o->x, o->y)) continue;
+                    real il = l > x - rad ? l : x - rad, it = t > y - rad ? t : y - rad, ir = r < x + rad ? r : x + rad, ib = b < y + rad ? b : y + rad;
+                    if (!pc_any(&c, il, it, ir, ib)) continue;
+                    for (real py = floorf(it) + 0.5f; py < ib; py += 1.0f) for (real px = floorf(il) + 0.5f; px < ir; px += 1.0f) {
+                        if ((px - x) * (px - x) + (py - y) * (py - y) > rad * rad) continue;
+                        if (pc_solid(&c, px, py)) return o;
+                    } }
+              }
+              return NULL;
+          }"""
+              assert s.count(old)==1; s=s.replace(old,new,1)
+              open(p,'w').write(s)
+          p='src/builtins.c'; b=open(p).read()
+          if 'builtins_reset' not in b:
+              old="void builtins_gc_roots(void) {"
+              new="void builtins_reset(void) { for (int i = 0; i < ndsl; i++) dsl[i] = NULL; ndsl = 0; }\nvoid builtins_gc_roots(void) {"
+              assert old in b; open(p,'w').write(b.replace(old,new,1))
           PY2
           python3 fix2.py
           ls -A; ls src data iso
