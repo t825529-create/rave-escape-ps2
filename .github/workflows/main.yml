@@ -156,7 +156,11 @@ jobs:
           static inline uint32_t pcnt(void) { return 0; }
           #endif
           uint32_t g_prof_logic, g_prof_draw, g_prof_t1;
-          static int wall_idx = -2, wallb_idx = -2;
+          static int wall_idx = -2, wallb_idx = -2, floor_idx = -2;
+          static int is_floorobj(Inst *in) {
+              if (floor_idx == -2) floor_idx = res_find_object("obj_floor");
+              return in->obj == floor_idx;
+          }
           static int is_wallobj(Inst *in) {
               if (wall_idx == -2) { wall_idx = res_find_object("obj_wall"); wallb_idx = res_find_object("obj_wall_boss"); }
               return in->obj == wall_idx || in->obj == wallb_idx;
@@ -165,7 +169,7 @@ jobs:
           typedef struct Drawable"""
               assert old in s; s=s.replace(old,new,1)
               old="if (!in->dead && in->visible) dr_add(in->depth, 0, in); }\n    qsort"
-              new="if (!in->dead && in->visible) { dr_add(in->depth, 0, in); if (is_wallobj(in)) dr[ndr - 1].seq -= 1000000; } }\n    qsort"
+              new="if (!in->dead && in->visible && is_floorobj(in)) { if (in->x == 0 && in->y == 0) { in->image_index = 0; dr_add(in->depth, 0, in); } } else if (!in->dead && in->visible) { dr_add(in->depth, 0, in); if (is_wallobj(in)) dr[ndr - 1].seq -= 1000000; } }\n    qsort"
               assert old in s; s=s.replace(old,new,1)
               assert s.count("    gfx_frame_end();\n")==1
               s=s.replace("    gfx_frame_end();\n","    g_prof_draw = pcnt() - g_prof_t1;\n    gfx_frame_end();\n",1)
