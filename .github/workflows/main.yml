@@ -9,7 +9,18 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Organizar arquivos e aplicar correcoes
-        run: bash preparar.sh
+        run: |
+          F=""
+          for c in fix5*.py; do if [ -f "$c" ] && grep -q "VERSAO NOVA" "$c"; then F="$c"; fi; done
+          if [ -z "$F" ]; then for c in fix5*.py; do [ -f "$c" ] && F="$c"; done; fi
+          if [ -z "$F" ]; then echo "ERRO: nao achei nenhum arquivo fix5 na raiz do repositorio"; ls -A; exit 1; fi
+          if [ "$F" != "fix5.py" ]; then cp "$F" fix5.py; fi
+          P=""
+          for c in preparar*.sh; do if [ -f "$c" ] && grep -q "falta o arquivo fix5.py" "$c"; then P="$c"; fi; done
+          if [ -z "$P" ]; then for c in preparar*.sh; do [ -f "$c" ] && P="$c"; done; fi
+          if [ -z "$P" ]; then echo "ERRO: nao achei o preparar.sh"; ls -A; exit 1; fi
+          echo "usando: $F e $P"
+          bash "$P"
 
       - name: Compilar o ELF com ps2dev
         run: |
