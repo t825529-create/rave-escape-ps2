@@ -10,10 +10,15 @@ jobs:
 
       - name: Organizar arquivos e aplicar correcoes
         run: |
-          F=""
-          for c in fix5*.py; do if [ -f "$c" ] && grep -q "VERSAO NOVA" "$c"; then F="$c"; fi; done
-          if [ -z "$F" ]; then for c in fix5*.py; do [ -f "$c" ] && F="$c"; done; fi
-          if [ -z "$F" ]; then echo "ERRO: nao achei nenhum arquivo fix5 na raiz do repositorio"; ls -A; exit 1; fi
+          F=""; BEST=-1
+          for c in fix*.py; do
+            [ -f "$c" ] || continue
+            v=$(grep -m1 -o '#FIXVER [0-9]*' "$c" | grep -o '[0-9]*$')
+            if [ -z "$v" ]; then if grep -q "VERSAO NOVA" "$c"; then v=5; else v=0; fi; fi
+            if [ "$v" -ge "$BEST" ]; then BEST=$v; F="$c"; fi
+          done
+          if [ -z "$F" ]; then echo "ERRO: nao achei nenhum arquivo fix na raiz do repositorio"; ls -A; exit 1; fi
+          echo "versao do fix escolhida: $BEST ($F)"
           if [ "$F" != "fix5.py" ]; then cp "$F" fix5.py; fi
           P=""
           for c in preparar*.sh; do if [ -f "$c" ] && grep -q "falta o arquivo fix5.py" "$c"; then P="$c"; fi; done
